@@ -36,11 +36,21 @@ def get_simulator_from_data(
         simulation_interval: float,
         retention_model: str = "linear",
         previous_simulator: Optional[Simulator] = None,
-        previous_compound_params: Optional[AnalyteSet] = None,
+        previous_compound_params: Optional[AnalyteSet] = None
 ) -> tuple[Simulator, AnalyteSet]:
     """
     Fit a simulator based on the provided dataset and retention model. Can be used as a low-fidelity experiment.
-    Column length and nominal inner diameter are specified in meters.
+
+    Args:
+        data (HPLCOptimizationCampaign): The dataset containing high-fidelity experimental data.
+        column_length (float): The length of the column used in the experiments (in m).
+        column_inner_diameter (float): The inner diameter of the column used in the experiments (in m).
+        simulation_interval (float): The time interval for the simulation (in s).
+        retention_model (str, optional): The retention model to use for fitting. Defaults to "linear".
+        previous_simulator (Optional[Simulator], optional): A previously fitted simulator to use as an initial guess.
+                                                            Defaults to None.
+        previous_compound_params (Optional[AnalyteSet], optional): Previously fitted compound parameters to use as an
+                                                                   initial guess. Defaults to None.
     """
     runs = []
     valid_counts = [0 for _ in range(data.config.num_compounds)]
@@ -90,18 +100,6 @@ def get_simulator_from_data(
         )
     except RuntimeError as e:
         data.config.logger.error("Failed to fit low-fidelity simulator from data.")
-        import pickle
-        with open("simulator_fit_error_data.pkl", "wb") as f:
-            pickle.dump(
-                {
-                    "retention_model": retention_model,
-                    "column_length": column_length,
-                    "column_inner_diameter": column_inner_diameter,
-                    "simulation_interval": simulation_interval,
-                    "runs": runs,
-                },
-                f
-            )
         raise e
 
     cmpds_fitted = AnalyteSet()

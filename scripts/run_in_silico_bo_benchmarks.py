@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
@@ -60,11 +59,8 @@ def run_benchmarks_for_compound_set(
 
 if __name__ == "__main__":
 
-    data_dir = Path.cwd() / "results" / "in_silico_bo_benchmarks"
-
     num_jobs = 25  # number of parallel CPU jobs to run
     config = HPLCOptimizationBenchmarkConfig.from_argparse()
-    config.optimization_config.working_dir = data_dir / config.tag
     results = HPLCOptimizationBenchmark(config)
     emulator = get_simulator(config.experiment_config)
 

@@ -408,8 +408,9 @@ class HPLCOptimizationCampaign(object):
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "HPLCOptimizationCampaign":
-        config = HPLCOptimizationConfig.from_dict(data["config"])
+    def from_dict(cls, data: dict, *, load_working_dir: bool = True) -> "HPLCOptimizationCampaign":
+        config_data = data["config"] if load_working_dir else {**data["config"], "working_dir": None}
+        config = HPLCOptimizationConfig.from_dict(config_data)
         experiments = [HPLCExperiment.from_dict(exp_data) for exp_data in data["experiments"]]
         return cls(
             config=config,
@@ -423,10 +424,10 @@ class HPLCOptimizationCampaign(object):
             pickle.dump(self.to_dict(), f)
 
     @classmethod
-    def from_pkl(cls, file: Path) -> "HPLCOptimizationCampaign":
+    def from_pkl(cls, file: Path, *, load_working_dir: bool = True) -> "HPLCOptimizationCampaign":
         with open(file, "rb") as f:
             data = pickle.load(f)
-        return cls.from_dict(data)
+        return cls.from_dict(data, load_working_dir=load_working_dir)
 
 
 class HPLCOptimizationBenchmark(object):

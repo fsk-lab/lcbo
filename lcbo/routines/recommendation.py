@@ -127,7 +127,7 @@ def run_optimization_campaign(
 
     # Load or initialize the optimization campaign (resume if a previous campaign exists)
     try:
-        campaign = HPLCOptimizationCampaign.from_pkl(data_dir / "campaign.pkl")
+        campaign = HPLCOptimizationCampaign.from_pkl(data_dir / "campaign.pkl", load_working_dir=False)
         previous_settings, new_settings = campaign.config.to_dict(), optimization_config.to_dict()
         for attribute in ("budget", "log_level", "working_dir"):
             previous_settings.pop(attribute), new_settings.pop(attribute)

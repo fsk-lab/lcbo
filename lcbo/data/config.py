@@ -710,6 +710,7 @@ class HPLCOptimizationBenchmarkConfig(object):
             compound_set_hash: Optional[str] = None,
             compound_set_dir: Optional[Path] = None,
             iterations_per_compound_set: Optional[int] = None,
+            working_dir: Optional[Path] = None,
     ):
 
         self.optimization_config = optimization_config
@@ -737,7 +738,7 @@ class HPLCOptimizationBenchmarkConfig(object):
             compound_set_hash = cmpd_dir[0].name.split("_")[-1]
         self.compound_set_hash = compound_set_hash
 
-        root = self.optimization_config.working_dir or Path.cwd() / "results"
+        root = working_dir or self.optimization_config.working_dir or Path.cwd() / "results"
         self.optimization_config.working_dir = root if root.name == self.tag else root / self.tag
 
     def initialize_torch(self):
@@ -811,7 +812,7 @@ class HPLCOptimizationBenchmarkConfig(object):
         parser.add_argument("--count_threshold", type=float, default=None, help="Threshold for missing peak count in the objective function.")
         parser.add_argument("--resolution_threshold", type=float, default=None, help="Threshold for resolution in the objective function.")
         parser.add_argument("--run_time_threshold", type=float, default=None, help="Threshold for run time in the objective function.")
-        parser.add_argument("--working_dir", type=str, default=None, help="Parent directory to save results. Defaults to './results'.")
+        parser.add_argument("--working_dir", type=Path, default=Path.cwd() / "results" / "in_silico_bo_benchmarks", help="Parent directory for benchmark results and logs. Defaults to './results/in_silico_bo_benchmarks'.")
         parser.add_argument("--log_level", type=str, default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="Logging level.")
         args = parser.parse_args()
 
@@ -849,7 +850,6 @@ class HPLCOptimizationBenchmarkConfig(object):
             count_threshold=args.count_threshold,
             resolution_threshold=args.resolution_threshold,
             run_time_threshold=args.run_time_threshold,
-            working_dir=Path(args.working_dir) if args.working_dir else None,
             log_level=args.log_level,
         )
 
@@ -860,6 +860,7 @@ class HPLCOptimizationBenchmarkConfig(object):
             compound_set_hash=args.compound_set_hash,
             compound_set_dir=Path(args.compound_set_dir) if args.compound_set_dir else None,
             iterations_per_compound_set=args.iterations_per_compound_set,
+            working_dir=args.working_dir,
         )
 
     def to_dict(self) -> dict:
