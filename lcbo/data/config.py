@@ -443,6 +443,10 @@ class HPLCOptimizationConfig(object):
 
         # Set up logging
         self.logger = logging.getLogger("hplc-bo")
+        self.initialize_logging()
+
+    def initialize_logging(self) -> None:
+        """Configure campaign logging in the current process."""
         self.logger.propagate = False
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
         console_handler = logging.StreamHandler()
@@ -451,10 +455,13 @@ class HPLCOptimizationConfig(object):
         if not any(type(handler) is logging.StreamHandler for handler in self.logger.handlers):
             self.logger.addHandler(console_handler)
         if self._working_dir is not None:
-            file_handler = logging.FileHandler(self._working_dir / f"optimization_progress.log")
+            log_file = self._working_dir / "optimization_progress.log"
+            file_handler = next((h for h in self.logger.handlers if isinstance(h, logging.FileHandler) and Path(h.baseFilename) == log_file.absolute()), None)
+            if file_handler is None:
+                file_handler = logging.FileHandler(log_file)
+                self.logger.addHandler(file_handler)
             file_handler.setLevel(self.log_level)
             file_handler.setFormatter(formatter)
-            self.logger.addHandler(file_handler)
         self.logger.setLevel(self.log_level)
 
     @staticmethod

@@ -19,17 +19,26 @@ class HPLCOptimizationCampaign(object):
         config (HPLCOptimizationConfig): Configuration for the HPLC optimization campaign.
         experiments (list[HPLCExperiment], optional): List of HPLCExperiments (simulations or measured) in the campaign.
         retention_model_state (dict, optional): State of the retention model, if applicable.
+        num_random_fallbacks (int): Number of recommendations that fell back to random sampling.
     """
 
     def __init__(
             self,
             config: HPLCOptimizationConfig,
             experiments: Optional[list[HPLCExperiment]] = None,
-            retention_model_state: Optional[dict] = None
+            retention_model_state: Optional[dict] = None,
+            num_random_fallbacks: int = 0
     ):
         self.config = config
         self.experiments = experiments if experiments is not None else []
         self.retention_model_state = retention_model_state
+        self.num_random_fallbacks = num_random_fallbacks
+
+    def record_random_fallback(self, reason: str, warning: bool = True) -> None:
+        """Count a random fallback and log its cause and the running total."""
+        self.num_random_fallbacks += 1
+        log = self.config.logger.warning if warning else self.config.logger.debug
+        log(f"{reason}. Falling back to random sampling at experiment {len(self.experiments) + 1} (campaign fallbacks: {self.num_random_fallbacks}).")
 
     def append(self, experiment: HPLCExperiment):
         if experiment.num_compounds != self.config.num_compounds:
@@ -394,14 +403,20 @@ class HPLCOptimizationCampaign(object):
         return {
             "config": self.config.to_dict(),
             "experiments": [exp.to_dict() for exp in self.experiments],
-            "retention_model_state": self.retention_model_state
+            "retention_model_state": self.retention_model_state,
+            "num_random_fallbacks": self.num_random_fallbacks
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "HPLCOptimizationCampaign":
         config = HPLCOptimizationConfig.from_dict(data["config"])
         experiments = [HPLCExperiment.from_dict(exp_data) for exp_data in data["experiments"]]
-        return cls(config=config, experiments=experiments, retention_model_state=data.get("retention_model_state"))
+        return cls(
+            config=config,
+            experiments=experiments,
+            retention_model_state=data.get("retention_model_state"),
+            num_random_fallbacks=data.get("num_random_fallbacks", 0)
+        )
 
     def to_pkl(self, file: Path) -> None:
         with open(file, "wb") as f:

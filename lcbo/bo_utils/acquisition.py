@@ -1,9 +1,10 @@
 from typing import Optional
+import warnings
 import numpy as np
 import torch
 
 from botorch.models.model import Model, ModelList
-from botorch.acquisition import MCAcquisitionFunction, MCAcquisitionObjective
+from botorch.acquisition import AcquisitionFunction, MCAcquisitionFunction, MCAcquisitionObjective
 from botorch.acquisition.monte_carlo import MCSampler
 from botorch.acquisition.objective import PosteriorTransform
 from botorch.acquisition import qExpectedImprovement, qLogExpectedImprovement, qUpperConfidenceBound
@@ -11,6 +12,7 @@ from botorch.acquisition.multi_objective import qExpectedHypervolumeImprovement
 from botorch.utils.multi_objective.box_decompositions import FastNondominatedPartitioning
 from botorch.utils.transforms import t_batch_mode_transform
 from botorch.optim import optimize_acqf
+from botorch.utils.sampling import normalize_linear_constraints
 
 from ..bo_utils.surrogate import FixedFidelitySurrogate
 from .random import sample_from_polytope
@@ -73,6 +75,37 @@ class StandardizedTargetGap(MCAcquisitionFunction):
         mean = obj.mean(dim=0)
         std = obj.std(dim=0).clamp_min(self.epsilon)
         return (mean - self.target_value) / std
+
+
+class _NormalizedAcquisition(AcquisitionFunction):
+    """
+    Wrapper to evaluate an acquisition function in physical coordinates from unit-box inputs. Implemented to avoid
+    botorch acquisition function optimization warnings.
+
+    Args:
+        acquisition (AcquisitionFunction): The original acquisition function object to wrap.
+        lower (torch.Tensor): Lower bound of the input space (shape: d).
+        span (torch.Tensor): Span of the input space (upper - lower, shape: d).
+    """
+
+    def __init__(self, acquisition: AcquisitionFunction, lower: torch.Tensor, span: torch.Tensor) -> None:
+        super().__init__(acquisition.model)
+        self.acquisition = acquisition
+        self.lower = lower
+        self.span = span
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        """
+        Evaluate the wrapped acquisition function at the transformed input points.
+
+        Args:
+            X (torch.Tensor): A :code:`batch_size x d`-dim tensor of input points in the unit box where the acquisition
+                              function should be evaluated.
+
+        Returns:
+            torch.Tensor: A :code:`batch_size`-dim tensor of acquisition function values.
+        """
+        return self.acquisition(self.lower + self.span * X)
 
 
 def optimize_acquisition_function(
@@ -140,15 +173,39 @@ def optimize_acquisition_function(
     else:
         raise NotImplementedError(f"Acquisition function {config.acquisition_function} is not implemented.")
 
-    candidates, _ = optimize_acqf(
-        acq_function=acqf,
-        bounds=config.bounds,
-        q=1,
-        num_restarts=20,
-        raw_samples=1024,
-        options={"batch_limit": 5, "init_batch_limit": 1024},
-        inequality_constraints=config.constraints if config.constraints else None
-    )
+    lower, upper = config.bounds
+    span = upper - lower
+    unit_bounds = torch.stack([torch.zeros_like(lower), torch.ones_like(upper)])
+    constraints = normalize_linear_constraints(config.bounds, config.constraints) if config.constraints else []
+    with warnings.catch_warnings(record=True) as caught:
+        batch, values = optimize_acqf(
+            acq_function=_NormalizedAcquisition(acqf, lower, span),
+            bounds=unit_bounds,
+            q=1,
+            num_restarts=20,
+            raw_samples=1024,
+            options={
+                "batch_limit": 5,
+                "init_batch_limit": 1024,
+                "nonnegative": isinstance(acqf, (qExpectedImprovement, qExpectedHypervolumeImprovement))
+            },
+            inequality_constraints=constraints or None,
+            return_best_only=False
+        )
+    for warning in caught:
+        message = str(warning.message)
+        if warning.category is RuntimeWarning and message.startswith(("Optimization failed in `gen_candidates_scipy`", "Optimization failed on the second try")):
+            config.logger.debug(message)
+        else:
+            warnings.warn_explicit(warning.message, warning.category, warning.filename, warning.lineno)
+
+    # BoTorch can return candidates even when SLSQP reports failure.
+    feasible = torch.isfinite(values) & ((batch >= 0) & (batch <= 1)).all(dim=(-1, -2))
+    for indices, coefficients, rhs in constraints:
+        feasible &= ((batch[..., indices] * coefficients).sum(dim=-1) >= rhs - 1E-8).all(dim=-1)
+    if not feasible.any():
+        raise RuntimeError("Acquisition optimization returned no finite, feasible gradient")
+    candidates = lower + span * batch[values.masked_fill(~feasible, -torch.inf).argmax()]
 
     if config.single_fidelity or campaign.expected_fidelity_level <= 0:
         return True, candidates

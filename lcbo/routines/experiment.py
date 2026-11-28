@@ -73,7 +73,15 @@ def run_simulation_experiment(
         observed = np.full((len(compounds), 4), np.nan)
         available = set(valid_indices)
 
-        for peak, resolution in zip(peaks, peaks.peak_resolutions(None, fitted=False)):
+        # calculate the maller directional resolution for each adjacent pair.
+        adjacent = np.full(len(peaks) + 1, np.inf)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for i, (left, right) in enumerate(zip(peaks, peaks[1:]), start=1):
+                adjacent[i] = np.fmin(left.resolution(right), right.resolution(left))
+        resolutions = np.minimum(adjacent[:-1], adjacent[1:])
+        resolutions[np.isnan(resolutions)] = 0.0
+
+        for peak, resolution in zip(peaks, resolutions):
             candidates = [i for i in available if peak.start_time <= retention_times[i] <= peak.end_time]
             idx = min(candidates, key=lambda i: abs(retention_times[i] - peak.peak_time), default=None)
             if idx is not None:

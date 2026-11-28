@@ -220,6 +220,33 @@ def retention_log_prob(
     return torch.where(censored, _log_non_detection(z, miss_probability), log_detected)
 
 
+def _retention_curvature(
+        prediction: torch.Tensor,
+        target: torch.Tensor,
+        censored: torch.Tensor,
+        miss_probability: torch.Tensor,
+        sigma: torch.Tensor,
+) -> torch.Tensor:
+    """
+    Calculates the analytical negative log likelihood curvature for detected and censored retention times.
+
+    Args:
+        prediction (torch.Tensor): Predicted retention times (shape: (n_samples,)).
+        target (torch.Tensor): Measured times or run limits, on the same scale as the predictions (shape: (n_samples,)).
+        censored (torch.Tensor): Boolean mask identifying observations represented by a run limit (shape: (n_samples,)).
+        miss_probability (torch.Tensor): Probability of missing a peak that eluted within the run (shape: (n_samples,)).
+        sigma (torch.Tensor): Standard deviation of a retention-time observation (shape: (n_samples,)).
+
+    Returns:
+        torch.Tensor: Negative log likelihood curvature for each observation (shape: (n_samples,)).
+    """
+    z = torch.where(censored, (prediction - target) / sigma, 0.0)
+    log_pdf = -0.5 * (z.square() + math.log(2 * math.pi))
+    # d(log L)/dz = (1 - q) * phi(z) / L, where L = q + (1 - q) * Phi(z).
+    slope = (torch.log1p(-miss_probability) + log_pdf - _log_non_detection(z, miss_probability)).exp()
+    return torch.where(censored, slope * (z + slope), 1.0) / sigma.square()
+
+
 def train_censored_nn_model(
         x: torch.Tensor,
         y: torch.Tensor,
@@ -260,5 +287,6 @@ def train_censored_nn_model(
         log_prob=lambda pred: retention_log_prob(pred, targets, censored, miss_probabilities, sigma),
         sigma=sigma,
         input_transform=input_transform,
-        outcome_transform=outcome_transform
+        outcome_transform=outcome_transform,
+        curvature=lambda pred: _retention_curvature(pred, targets, censored, miss_probabilities, sigma)
     )

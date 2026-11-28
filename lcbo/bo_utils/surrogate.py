@@ -8,6 +8,7 @@ from botorch.models.model import Model
 from botorch.models.transforms import Normalize, Standardize
 from botorch.posteriors import Posterior
 from botorch.posteriors.gpytorch import GPyTorchPosterior
+from botorch.settings import validate_input_scaling
 from gpytorch.distributions import MultivariateNormal
 from gpytorch.mlls import ExactMarginalLogLikelihood
 
@@ -164,6 +165,23 @@ def train_gp_surrogate(
     return ModelList(*models)
 
 
+def _standardize_outcomes(y: torch.Tensor) -> Standardize:
+    """
+    Center a singleton outcome with unit scale without estimating its variance.
+
+    Args:
+        y (torch.Tensor): The training targets (objective values). Shape: (n_samples, n_outputs).
+
+    Returns:
+        Standardize: The outcome transform for the Gaussian Process surrogate model.
+    """
+    transform = Standardize(m=y.shape[-1]).to(y)
+    if y.shape[-2] == 1:
+        transform(y.expand(2, -1))
+        transform.eval()
+    return transform
+
+
 def train_gp_model(
         x: torch.Tensor,
         y: torch.Tensor,
@@ -183,24 +201,22 @@ def train_gp_model(
     Returns:
         Model: The fitted Gaussian Process surrogate model.
     """
+    outcome_transform = _standardize_outcomes(y)
     if f is not None:
         x = torch.cat([x, f], dim=-1)
         bounds = torch.cat([bounds, bounds.new_tensor([[0.], [1.]])], dim=-1)
-        input_transform = Normalize(d=x.shape[-1], bounds=bounds)
-        outcome_transform = Standardize(m=y.shape[-1])
+    input_transform = Normalize(d=x.shape[-1], bounds=bounds)
 
-        model = SingleTaskMultiFidelityGP(
-            x,
-            y,
-            input_transform=input_transform,
-            outcome_transform=outcome_transform,
-            data_fidelities=[x.shape[-1] - 1]
-        )
-
-    else:
-        input_transform = Normalize(d=x.shape[-1], bounds=bounds)
-        outcome_transform = Standardize(m=y.shape[-1])
-        model = SingleTaskGP(x, y, input_transform=input_transform, outcome_transform=outcome_transform)
+    # BoTorch's input scaling diagnostics estimate an unbiased standard deviation.
+    # The scale for a single observation is supplied by the outcome transform above.
+    if y.shape[-2] == 1 and not torch.isfinite(x).all():
+        raise ValueError("Non-finite GP training inputs.")
+    with validate_input_scaling(validate_input_scaling.on() and y.shape[-2] > 1):
+        if f is not None:
+            model = SingleTaskMultiFidelityGP(x, y, input_transform=input_transform,
+                                              outcome_transform=outcome_transform, data_fidelities=[x.shape[-1] - 1])
+        else:
+            model = SingleTaskGP(x, y, input_transform=input_transform, outcome_transform=outcome_transform)
 
     fit_gpytorch_mll(ExactMarginalLogLikelihood(model.likelihood, model))
     return model
@@ -309,10 +325,18 @@ def train_nn_model(
         Model: The fitted last-layer Laplace model, or a list of independent models for multiple outputs.
     """
     input_transform = Normalize(d=x.shape[-1], bounds=bounds)
-    outcome_transform = Standardize(m=1).to(y)
+    outcome_transform = _standardize_outcomes(y)
     targets, _ = outcome_transform(y)
     outcome_transform.eval()
     sigma = y.new_tensor(observation_sigma)
     likelihood = torch.distributions.Normal(targets.squeeze(-1), sigma)
 
-    return LastLayerLaplaceModel(fcnn, x, likelihood.log_prob, sigma, input_transform, outcome_transform)
+    return LastLayerLaplaceModel(
+        fcnn=fcnn,
+        x=x,
+        log_prob=likelihood.log_prob,
+        sigma=sigma,
+        input_transform=input_transform,
+        outcome_transform=outcome_transform,
+        curvature=lambda pred: sigma.square().reciprocal().expand_as(pred)
+    )

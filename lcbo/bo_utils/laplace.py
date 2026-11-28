@@ -32,6 +32,7 @@ class LastLayerLaplaceModel(Model):
         sigma (torch.Tensor): The observation standard deviation on the standardized target scale.
         input_transform (Normalize): The transform used to normalize the inputs.
         outcome_transform (Standardize): The fitted transform used to restore the original target scale.
+        curvature (Callable[[torch.Tensor], torch.Tensor], optional): Analytic curvature of the negative log likelihood.
     """
 
     num_outputs = 1
@@ -44,7 +45,8 @@ class LastLayerLaplaceModel(Model):
             log_prob: Callable[[torch.Tensor], torch.Tensor],
             sigma: torch.Tensor,
             input_transform: Normalize,
-            outcome_transform: Standardize
+            outcome_transform: Standardize,
+            curvature: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
     ) -> None:
         super().__init__()
         self.net = fcnn.to(x)
@@ -55,7 +57,7 @@ class LastLayerLaplaceModel(Model):
         x = self.input_transform(x)
         self._fit_network(x, log_prob)
         self.net.requires_grad_(False)
-        self.register_buffer("precision_cholesky", self._fit_precision(x, log_prob))
+        self.register_buffer("precision_cholesky", self._fit_precision(x, log_prob, curvature))
 
     def _fit_network(self, x: torch.Tensor, log_prob: Callable[[torch.Tensor], torch.Tensor]) -> None:
         """
@@ -83,27 +85,33 @@ class LastLayerLaplaceModel(Model):
 
         optimizer.step(closure)
 
-    def _fit_precision(self, x: torch.Tensor, log_prob: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
+    @torch.no_grad()
+    def _fit_precision(self, x: torch.Tensor, log_prob: Callable[[torch.Tensor], torch.Tensor],
+                       curvature: Optional[Callable[[torch.Tensor], torch.Tensor]]) -> torch.Tensor:
         """
         Computes the precision of the last-layer weights using the observation likelihood curvature.
 
         Args:
             x (torch.Tensor): The normalized training inputs. Shape: (n_samples, n_features).
             log_prob (Callable[[torch.Tensor], torch.Tensor]): The observation log likelihood at the predicted targets.
+            curvature (Callable[[torch.Tensor], torch.Tensor], optional): Analytic curvature at each prediction.
 
         Returns:
             torch.Tensor: The lower Cholesky factor of the last-layer precision matrix.
         """
-        predictions = self.net(x).squeeze(-1).detach().requires_grad_(True)
-        loss = -log_prob(predictions).sum()
-        gradient, = torch.autograd.grad(loss, predictions, create_graph=True)
-        curvature, = torch.autograd.grad(gradient.sum(), predictions)
-
+        predictions = self.net(x).squeeze(-1)
+        if curvature is None:
+            with torch.enable_grad():
+                predictions.requires_grad_(True)
+                gradient, = torch.autograd.grad(-log_prob(predictions).sum(), predictions, create_graph=True)
+                weights, = torch.autograd.grad(gradient.sum(), predictions)
+        else:
+            weights = curvature(predictions)
         features = self._last_layer_features(x)
         prior_precision = torch.eye(features.shape[-1], dtype=x.dtype, device=x.device)
         # The censoring mixture can produce negative curvature. Keep its positive part for Laplace.
-        weighted_features = curvature.clamp_min(0).unsqueeze(-1) * features
-        precision = prior_precision + features.mT @ weighted_features
+        weighted_features = weights.clamp_min(0).sqrt().unsqueeze(-1) * features
+        precision = prior_precision + weighted_features.mT @ weighted_features
         return torch.linalg.cholesky(precision)
 
     def _last_layer_features(self, x: torch.Tensor) -> torch.Tensor:

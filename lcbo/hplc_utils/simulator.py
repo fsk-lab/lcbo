@@ -9,6 +9,10 @@ from lcbo.data.campaign import HPLCOptimizationCampaign
 from ..hplc_utils.analyte import AnalyteSet, Analyte
 
 
+class InsufficientRetentionData(ValueError):
+    """At least one compound has no complete peak observation for retention fitting."""
+
+
 def get_simulator(config_file: Path) -> Simulator:
     """
     Initialize and return a Simulator object based on the provided configuration file and retention model.
@@ -58,8 +62,8 @@ def get_simulator_from_data(
         )
 
     if not all(valid_counts):
-        # Could be adapted to a minimum count of 2 for proper fitting?
-        raise ValueError("Not all compounds have valid data for fitting the simulator.")
+        missing = [i + 1 for i, count in enumerate(valid_counts) if count == 0]
+        raise InsufficientRetentionData(f"No complete peak observations for compound indices {missing} (1-based)")
 
     data.config.logger.info("Deriving low-fidelity simulator based on existing experimental data. Data was validated "
                             "successfully for all compounds. Now fitting the retention model...")

@@ -48,7 +48,7 @@ def recommend_bayesian_optimization(
         params = sample_from_polytope(config.bounds, config.constraints, 1, seed=random_seed)[0].numpy()
         return True, LCGradientParameters(params, config.segment_based).to_gradient(config.flow_rate, **gradient_params)
 
-    fallback = False
+    fallback_reason = None
 
     ####################################################################################################################
     # Option 1: Train single surrogate model on [detection_fraction, critical_resolution] as outputs
@@ -80,9 +80,7 @@ def recommend_bayesian_optimization(
             model = ModelList(model_detection, model_resolution)
 
         except Exception as e:
-            config.logger.warning(f"Surrogate model training failed with error: {e}. "
-                                  f"Falling back to random sampling.")
-            fallback = True
+            fallback_reason = f"Surrogate model training failed: {e}"
 
     ####################################################################################################################
     # Option 2: Train surrogate model on retention times as outputs
@@ -109,9 +107,7 @@ def recommend_bayesian_optimization(
             model = ModelList(surrogate_retention, surrogate_widths)
 
         except Exception as e:
-            config.logger.warning(f"Surrogate model training failed with error: {e}. "
-                                  f"Falling back to random sampling.")
-            fallback = True
+            fallback_reason = f"Surrogate model training failed: {e}"
 
     ####################################################################################################################
     # Unknown objective type
@@ -124,16 +120,14 @@ def recommend_bayesian_optimization(
     # Optimize acquisition function or fallback to random sampling
     ####################################################################################################################
 
-    if not fallback:
+    if fallback_reason is None:
         try:
             torch.manual_seed(random_seed)
             high_fidelity, next_params = optimize_acquisition_function(model, campaign, config)
         except Exception as e:
-            config.logger.warning(f"Acquisition function optimization failed with error: {e}. "
-                                  f"Falling back to random sampling.")
-            fallback = True
+            fallback_reason = f"Acquisition function optimization failed: {e}"
 
-    if fallback:
+    if fallback_reason is not None:
         next_params = sample_from_polytope(config.bounds, config.constraints, 1, seed=random_seed)
         high_fidelity = True if config.single_fidelity else (np.random.rand() < 0.5)
 
@@ -142,4 +136,7 @@ def recommend_bayesian_optimization(
     ####################################################################################################################
 
     next_params_obj = LCGradientParameters(next_params.numpy().flatten(), segment_based=config.segment_based)
-    return high_fidelity, next_params_obj.to_gradient(flow_rate=config.flow_rate, **gradient_params)
+    gradient = next_params_obj.to_gradient(flow_rate=config.flow_rate, **gradient_params)
+    if fallback_reason is not None:
+        campaign.record_random_fallback(fallback_reason)
+    return high_fidelity, gradient

@@ -14,7 +14,7 @@ from ..data.campaign import HPLCOptimizationCampaign
 from ..data.config import HPLCOptimizationConfig, HPLCExperimentConfig
 from ..hplc_utils.analyte import AnalyteSet
 from ..hplc_utils.multilinear_gradient import LCGradientParameters
-from ..hplc_utils.simulator import get_simulator_from_data
+from ..hplc_utils.simulator import get_simulator_from_data, InsufficientRetentionData
 from ..bo_utils.random import sample_from_polytope
 
 from .experiment import run_experiment, run_simulation_experiment
@@ -57,6 +57,7 @@ def recommend_next_eluent_program(
                 gradient_params["eluents"] = experiment_config.eluents
             params = sample_from_polytope(config.bounds, config.constraints, 1, seed=random_seed)[0].numpy()
             next_eluent_program = LCGradientParameters(params, config.segment_based).to_gradient(config.flow_rate, **gradient_params)
+            campaign.record_random_fallback("No fitted retention model is available", warning=False)
         else:
             next_eluent_program = recommend_retention_modeling(
                 simulator=simulator,
@@ -118,6 +119,8 @@ def run_optimization_campaign(
             raise ValueError("For real experiments, 'experiment_config' must be provided.")
 
     optimization_config.initialize_torch()
+    if not optimization_config.logger.handlers:
+        optimization_config.initialize_logging()
     data_dir.mkdir(parents=True, exist_ok=True)
     np.random.seed(random_seed)
     torch.manual_seed(random_seed)
@@ -199,6 +202,9 @@ def run_optimization_campaign(
                     previous_simulator=lf_simulator,
                     previous_compound_params=lf_compounds_fitted
                 )
+            except InsufficientRetentionData as error:
+                optimization_config.logger.debug(f"Deferring retention fitting: {error}")
+                lf_simulator, lf_compounds_fitted = None, None
             except (ValueError, RuntimeError) as error:
                 optimization_config.logger.warning(f"Retention fitting failed; using measured experiments: {error}")
                 lf_simulator, lf_compounds_fitted = None, None
@@ -269,4 +275,5 @@ def run_optimization_campaign(
             chromatogram_file=data_dir / "Optimum_Gradient.png"
         )
 
+    optimization_config.logger.info(f"Campaign {data_dir.name} completed (random fallbacks: {campaign.num_random_fallbacks}).")
     return campaign
