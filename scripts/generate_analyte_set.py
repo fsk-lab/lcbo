@@ -190,12 +190,13 @@ def test_separability(
 
 if __name__ == "__main__":
 
-    NUM_COMPOUND_SETS = 500
+    NUM_COMPOUND_SETS = 1000
     NUM_COMPOUND_SETS_TO_KEEP = 50
 
     NUM_GRADIENTS = 10000
-    BUDGET = 100
-    PERFORMANCE_THRESHOLD = 2.2
+    SUCCESS_THRESHOLD = 2.0
+    SEPARABILITY_THRESHOLD = 2.2
+    MAX_RANDOM_HITS = 20  # About 20% success in 100 independent draws at 20 hits per 10,000.
 
     parser = argparse.ArgumentParser(description="Generate analyte sets for HPLC optimization benchmarks.")
     parser.add_argument("--num_compounds", type=int, help="Numbers of compounds to sample.")
@@ -212,8 +213,9 @@ if __name__ == "__main__":
 
     grad_config = HPLCOptimizationConfig(
         num_compounds=num_cmpds,
-        num_segments=5,
+        num_segments=3,
         min_segment_length=0.5,
+        segment_based=True,
         max_run_time=max_run_time,
         flow_rate=0.4,
         advanced_peak_detection=True,
@@ -249,17 +251,14 @@ if __name__ == "__main__":
             pbar.update(1)
             continue
 
-        if len(cmpd_sets_to_keep) < NUM_COMPOUND_SETS_TO_KEEP:
-            separated = np.count_nonzero(np.isfinite(scores) & (scores >= PERFORMANCE_THRESHOLD))
-            if separated == 0:
-                too_difficult += 1
-                pbar.update(1)
-                continue
-            if separated > NUM_GRADIENTS / BUDGET:
-                too_easy += 1
-                pbar.update(1)
-                continue
+        finite_scores = scores[np.isfinite(scores)]
+        if np.count_nonzero(finite_scores >= SUCCESS_THRESHOLD) > MAX_RANDOM_HITS:
+            too_easy += 1
+        elif not np.any(finite_scores >= SEPARABILITY_THRESHOLD):
+            too_difficult += 1
+        elif len(cmpd_sets_to_keep) < NUM_COMPOUND_SETS_TO_KEEP:
             cmpd_sets_to_keep.append(cmpd_set)
+        pbar.update(1)
 
     pbar.close()
     print(f"Finished sampling. Accepted {len(cmpd_sets_to_keep)} compound sets, {too_easy} too easy, {too_difficult} too difficult.")
