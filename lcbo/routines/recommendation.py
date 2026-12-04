@@ -170,7 +170,7 @@ def run_optimization_campaign(
                 )
 
             experiment.segment_based = optimization_config.segment_based
-            experiment.score = optimization_config.calculate_experiment_score(experiment)
+            experiment.score = optimization_config.score_experiment(experiment)
             campaign.append(experiment)
             campaign.to_pkl(data_dir / "campaign.pkl")
 
@@ -259,7 +259,7 @@ def run_optimization_campaign(
             current_lf_count += 1
 
         experiment.segment_based = optimization_config.segment_based
-        experiment.score = optimization_config.calculate_experiment_score(experiment)
+        experiment.score = optimization_config.score_experiment(experiment)
         campaign.append(experiment)
         optimization_config.logger.debug(f"Completed {'measured' if high_fidelity else 'simulated'} experiment with score {experiment.score:.2f}.")
         campaign.to_pkl(data_dir / "campaign.pkl")

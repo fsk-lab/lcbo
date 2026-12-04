@@ -1,10 +1,14 @@
 from pathlib import Path
-import copy
-from tqdm import tqdm
+from copy import copy
+from time import perf_counter, strftime
+from typing import Optional
 import json
 import argparse
+import os
 import numpy as np
 import torch
+from botorch.acquisition.monte_carlo import MCAcquisitionObjective
+from joblib import Parallel, delayed, parallel_config
 from moses.simulator import Simulator
 from moses.datatypes import LCGradient
 
@@ -152,26 +156,37 @@ def test_separability(
         cmpd_set: AnalyteSet,
         simulator: Simulator,
         config: HPLCOptimizationConfig,
-        num_gradients: int = 10000
+        num_gradients: int = 10000,
+        gradients: Optional[list[LCGradient]] = None,
+        objective: Optional[MCAcquisitionObjective] = None,
+        progress_label: Optional[str] = None
 ) -> np.ndarray:
     """
-    Test the separability of the given compound set using 10,000 random gradients and return the performance scores.
+    Test separability on all supplied gradients and return their performance scores.
 
     Args:
         cmpd_set (AnalyteSet): The set of analytes to test.
         simulator (Simulator): The HPLC experiment emulator to simulate experiments.
         config (HPLCOptimizationConfig): The configuration for the optimization benchmark.
-        num_gradients (int): The number of random gradients to generate and test.
+        num_gradients (int): The number of gradients to generate when no fixed set of gradients is supplied.
+        gradients (list[LCGradient], optional): The common set of gradients to test. If None, a new set of gradients
+                                                will be generated.
+        objective (MCAcquisitionObjective, optional): The hierarchical scoring objective.
+        progress_label (str, optional): Candidate label for messages every 1,000 gradients.
 
     Returns:
-        np.ndarray: An array of performance scores for each of the 10,000 random gradients.
+        np.ndarray: An array of performance scores in gradient order.
     """
-    config = copy.deepcopy(config)
-    config.budget = num_gradients
-    config.seed_budget = num_gradients
-    gradients = generate_seed_experiments(config=config, random_seed=42)
+    if gradients is None:
+        seed_config = copy(config)
+        seed_config.budget = seed_config.seed_budget = num_gradients
+        gradients = generate_seed_experiments(config=seed_config, random_seed=42)
+    if objective is None:
+        objective = config.get_optimization_objective()
 
     scores = np.empty(len(gradients), dtype=np.float32)
+
+    start = perf_counter()
 
     for idx, grad in enumerate(gradients):
 
@@ -183,9 +198,80 @@ def test_separability(
             fidelity_level=1.0,
         )
         experiment.segment_based = config.segment_based
-        scores[idx] = config.calculate_experiment_score(experiment)
+        scores[idx] = config.score_experiment(experiment, objective=objective)
+        if progress_label is not None and (idx + 1) % 1000 == 0:
+            log_progress(f"{progress_label}: scored {idx + 1}/{len(gradients)} gradients in {perf_counter() - start:.1f} s.")
 
     return scores
+
+
+def log_progress(message: str) -> None:
+    print(f"{strftime('%Y-%m-%d %H:%M:%S')}  -  {message}", flush=True)
+
+
+def generate_and_evaluate_compound_sets(
+        candidate_indices: range,
+        num_candidates: int,
+        simulator_config: dict,
+        grad_config: HPLCOptimizationConfig,
+        gradients: list[LCGradient],
+        verbose: bool
+) -> list[tuple[int, Optional[AnalyteSet], np.ndarray]]:
+    """
+    Single-threaded worker function to evaluate the separability of a set of candidate analyte sets. Uses a separate
+    simulator instance for each worker, but a common set of gradients for all candidates.
+
+    Args:
+        candidate_indices (range): The indices of the candidate analyte sets to evaluate.
+        num_candidates (int): The total number of candidate analyte sets being evaluated.
+        simulator_config (dict): The configuration for the HPLC experiment simulator.
+        grad_config (HPLCOptimizationConfig): The configuration for the optimization benchmark.
+        gradients (list[LCGradient]): The common set of gradients to test.
+        verbose (bool): Whether to log progress every 1,000 gradients per candidate.
+
+    Returns:
+        list[tuple[int, Optional[AnalyteSet], np.ndarray]]: A list of tuples containing the candidate index, the
+                                                            sampled analyte set (or None if sampling failed), and the
+                                                            array of performance scores for each gradient.
+    """
+    torch.set_num_threads(1)
+
+    simulator = Simulator(**simulator_config)
+    objective = grad_config.get_optimization_objective()
+
+    results = []
+
+    for candidate_idx in candidate_indices:
+        label = f"Compound set {candidate_idx + 1}/{num_candidates}"
+        log_progress(f"{label}: sampling.")
+        start = perf_counter()
+        try:
+            cmpd_set = sample_analyte_set(
+                num_compounds=grad_config.num_compounds,
+                ref_simulator=simulator,
+                max_run_time=grad_config.max_run_time,
+                random_seed=candidate_idx + 1
+            )
+            log_progress(f"{label}: sampled in {perf_counter() - start:.1f} s. Screening {len(gradients)} gradients.")
+            start = perf_counter()
+            scores = test_separability(
+                cmpd_set,
+                simulator,
+                grad_config,
+                gradients=gradients,
+                objective=objective,
+                progress_label=label if verbose else None
+            )
+
+        except RuntimeError as error:
+            log_progress(f"{label}: failed after {perf_counter() - start:.1f} s in the current stage. {error}")
+            results.append((candidate_idx, None, np.full(len(gradients), np.nan, dtype=np.float32)))
+            continue
+
+        log_progress(f"{label}: Evaluated separability in {perf_counter() - start:.1f} s.")
+        results.append((candidate_idx, cmpd_set, scores))
+
+    return results
 
 
 if __name__ == "__main__":
@@ -201,56 +287,49 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate analyte sets for HPLC optimization benchmarks.")
     parser.add_argument("--num_compounds", type=int, help="Numbers of compounds to sample.")
     parser.add_argument("--max_run_time", type=int, help="Maximum run time for the HPLC experiment in minutes.")
-    parser.add_argument("--verbose", action="store_true", help="Enable verbose output.")
+    parser.add_argument("--num_compound_sets", type=int, default=NUM_COMPOUND_SETS, help="Number of candidate sets to screen.")
+    parser.add_argument("--num_workers", type=int, default=os.environ.get("SLURM_CPUS_PER_TASK", "1"), help="Parallel workers. Defaults to SLURM_CPUS_PER_TASK or 1.")
+    parser.add_argument("--verbose", action="store_true", help="Log progress every 1,000 gradients per candidate.")
     args = parser.parse_args()
-    num_cmpds, max_run_time, verbose = args.num_compounds, args.max_run_time, args.verbose
+    num_workers = min(args.num_workers, args.num_compound_sets)
 
     config_file = Path(__file__).parent / "configs" / "simulator_config.json"
     with open(config_file, "r") as f:
-        simulator = Simulator(**json.load(f))
-
-    stats = []
+        simulator_config = json.load(f)
 
     grad_config = HPLCOptimizationConfig(
-        num_compounds=num_cmpds,
+        num_compounds=args.num_compounds,
         num_segments=3,
         min_segment_length=0.5,
         segment_based=True,
-        max_run_time=max_run_time,
+        max_run_time=args.max_run_time,
         flow_rate=0.4,
+        budget=NUM_GRADIENTS,
+        seed_budget=NUM_GRADIENTS,
         advanced_peak_detection=True,
         seed_strategy="random"
     )
 
+    torch.set_num_threads(1)
+    log_progress(f"Generating {NUM_GRADIENTS} gradients for {args.num_compound_sets} candidate sets of {args.num_compounds} compounds at {args.max_run_time} min.")
+    start = perf_counter()
+    gradients = generate_seed_experiments(config=grad_config, random_seed=42)
+    log_progress(f"Generated gradients in {perf_counter() - start:.1f} s. Screening with {num_workers} worker(s).")
+
+    with parallel_config(backend="loky", inner_max_num_threads=1):
+        batches = Parallel(n_jobs=num_workers)(
+            delayed(generate_and_evaluate_compound_sets)(range(worker_idx, args.num_compound_sets, num_workers), args.num_compound_sets, simulator_config, grad_config, gradients, args.verbose)
+            for worker_idx in range(num_workers)
+        )
+
     cmpd_sets_to_keep = []
-    seed = 0
-    too_easy, too_difficult = 0, 0
-
-    pbar = tqdm(total=NUM_COMPOUND_SETS, desc=f"Sampling {NUM_COMPOUND_SETS} sets of {num_cmpds} compounds for {max_run_time} min run time", disable=not verbose)
-
-    for cmpd_set_idx in range(NUM_COMPOUND_SETS):
-
-        pbar.set_postfix({"Accepted": len(cmpd_sets_to_keep), "Too Easy": too_easy, "Too Difficult": too_difficult})
-        seed += 1
-
-        try:
-            cmpd_set = sample_analyte_set(
-                num_compounds=num_cmpds,
-                ref_simulator=simulator,
-                max_run_time=max_run_time,
-                random_seed=seed
-            )
-            print(f"Sampled compound set {cmpd_set_idx + 1} / {NUM_COMPOUND_SETS}.")
-            scores = test_separability(cmpd_set, simulator, grad_config, num_gradients=NUM_GRADIENTS)
-            print(f"Analyzed separability of compound set {cmpd_set_idx + 1} / {NUM_COMPOUND_SETS}.")
-            stats.append(scores)
-
-        except RuntimeError as e:
-            print(f"Failed to sample compound set {cmpd_set_idx + 1}: {e}")
-            stats.append(np.full(NUM_GRADIENTS, np.nan, dtype=np.float32))
-            pbar.update(1)
+    too_easy, too_difficult, failed = 0, 0, 0
+    stats = np.empty((args.num_compound_sets, NUM_GRADIENTS), dtype=np.float32)
+    for candidate_idx, cmpd_set, scores in sorted((result for batch in batches for result in batch), key=lambda result: result[0]):
+        stats[candidate_idx] = scores
+        if cmpd_set is None:
+            failed += 1
             continue
-
         finite_scores = scores[np.isfinite(scores)]
         if np.count_nonzero(finite_scores >= SUCCESS_THRESHOLD) > MAX_RANDOM_HITS:
             too_easy += 1
@@ -258,15 +337,10 @@ if __name__ == "__main__":
             too_difficult += 1
         elif len(cmpd_sets_to_keep) < NUM_COMPOUND_SETS_TO_KEEP:
             cmpd_sets_to_keep.append(cmpd_set)
-        pbar.update(1)
+    log_progress(f"Finished sampling. Accepted {len(cmpd_sets_to_keep)} compound sets, {too_easy} too easy, {too_difficult} too difficult, {failed} failed candidates.")
 
-    pbar.close()
-    print(f"Finished sampling. Accepted {len(cmpd_sets_to_keep)} compound sets, {too_easy} too easy, {too_difficult} too difficult.")
-
-    stats = np.array(stats)
 
     # Store the generated compound sets
-
     hash_val = hash(tuple(cmpd_sets_to_keep)) % (10 ** 6)
     data_dir = Path.cwd() / "compound_sets" / f"{len(cmpd_sets_to_keep)}x{num_cmpds}C_{max_run_time}min_{hash_val}"
     data_dir.mkdir(parents=True, exist_ok=True)

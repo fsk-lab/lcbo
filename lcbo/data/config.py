@@ -569,12 +569,13 @@ class HPLCOptimizationConfig(object):
         """
         return self.optimization_strategy == "retention_model" or self.multi_fidelity
 
-    def calculate_experiment_score(self, experiment: HPLCExperiment) -> float:
+    def score_experiment(self, experiment: HPLCExperiment, objective: Optional[MCAcquisitionObjective] = None) -> float:
         """
-        Calculates the score of a given HPLC experiment based on the objective thresholds.
+        Calculates the score of a given HPLC experiment based on the specified optimization objective.
 
         Args:
             experiment (HPLCExperiment): The HPLC experiment to score.
+            objective (MCAcquisitionObjective, optional): Reusable scoring objective from get_optimization_objective().
 
         Returns:
             float: The calculated score.
@@ -589,7 +590,20 @@ class HPLCOptimizationConfig(object):
         else:
             raise ValueError(f"Unknown objective: {self.objective}")
 
-        objective = get_hplc_objective(
+        if objective is None:
+            objective = self.get_optimization_objective()
+        return objective(y, x).item()
+
+    def get_optimization_objective(self) -> MCAcquisitionObjective:
+        """
+        Build the optimization objective based on the configuration parameters. This function constructs a multi-
+        objective acquisition objective that combines detection fraction, resolution, and run time based on the
+        specified optimization objective type and thresholds.
+
+        Returns:
+            MCAcquisitionObjective: The constructed multi-objective acquisition objective.
+        """
+        return get_hplc_objective(
             hierarchical=True,
             model_type="cumulative",
             num_compounds=self.num_compounds if self.compound_idx is None else 1,
@@ -602,8 +616,6 @@ class HPLCOptimizationConfig(object):
             run_time_threshold=self.run_time_threshold,
             segment_based=self.segment_based
         )
-
-        return objective(y, x).item()
 
     def to_dict(self) -> dict:
         return {

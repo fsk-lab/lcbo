@@ -185,7 +185,7 @@ if __name__ == "__main__":
         optimization_config.compound_idx = target_track_idx
 
         for i, experiment in enumerate(campaign.experiments):
-            experiment.score = campaign.config.calculate_experiment_score(experiment)
+            experiment.score = campaign.config.score_experiment(experiment)
             data_dir = campaign.config.working_dir / f"Experiment_{i + 1}"
             with open(data_dir / f"{sample_settings['sample_name']}_experiment.json", "w") as f:
                 json.dump(experiment.to_dict(), f, indent=4)

@@ -67,7 +67,7 @@ def recommend_retention_modeling(
             advanced_peak_detection=config.advanced_peak_detection
         )
         experiment.segment_based = config.segment_based
-        return -config.calculate_experiment_score(experiment)
+        return -config.score_experiment(experiment)
 
     result = differential_evolution(
         func=loss_fn,
