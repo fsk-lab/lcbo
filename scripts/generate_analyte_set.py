@@ -342,7 +342,7 @@ if __name__ == "__main__":
 
     # Store the generated compound sets
     hash_val = hash(tuple(cmpd_sets_to_keep)) % (10 ** 6)
-    data_dir = Path.cwd() / "compound_sets" / f"{len(cmpd_sets_to_keep)}x{num_cmpds}C_{max_run_time}min_{hash_val}"
+    data_dir = Path.cwd() / "compound_sets" / f"{len(cmpd_sets_to_keep)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
     data_dir.mkdir(parents=True, exist_ok=True)
 
     for idx, cmpd_set in enumerate(cmpd_sets_to_keep):
