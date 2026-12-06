@@ -276,13 +276,13 @@ def generate_and_evaluate_compound_sets(
 
 if __name__ == "__main__":
 
-    NUM_COMPOUND_SETS = 1000
+    NUM_COMPOUND_SETS = 2500
     NUM_COMPOUND_SETS_TO_KEEP = 50
 
     NUM_GRADIENTS = 10000
     SUCCESS_THRESHOLD = 2.0
     SEPARABILITY_THRESHOLD = 2.2
-    MAX_RANDOM_HITS = 20  # About 20% success in 100 independent draws at 20 hits per 10,000.
+    MAX_RANDOM_HITS = 22  # 20% estimated probability that random search succeeds within 100 experiments.
 
     parser = argparse.ArgumentParser(description="Generate analyte sets for HPLC optimization benchmarks.")
     parser.add_argument("--num_compounds", type=int, help="Numbers of compounds to sample.")
@@ -322,7 +322,7 @@ if __name__ == "__main__":
             for worker_idx in range(num_workers)
         )
 
-    cmpd_sets_to_keep = []
+    cmpd_sets_unfiltered, cmpd_sets_filtered = [], []
     too_easy, too_difficult, failed = 0, 0, 0
     stats = np.empty((args.num_compound_sets, NUM_GRADIENTS), dtype=np.float32)
     for candidate_idx, cmpd_set, scores in sorted((result for batch in batches for result in batch), key=lambda result: result[0]):
@@ -335,17 +335,30 @@ if __name__ == "__main__":
             too_easy += 1
         elif not np.any(finite_scores >= SEPARABILITY_THRESHOLD):
             too_difficult += 1
-        elif len(cmpd_sets_to_keep) < NUM_COMPOUND_SETS_TO_KEEP:
-            cmpd_sets_to_keep.append(cmpd_set)
-    log_progress(f"Finished sampling. Accepted {len(cmpd_sets_to_keep)} compound sets, {too_easy} too easy, {too_difficult} too difficult, {failed} failed candidates.")
+        elif len(cmpd_sets_filtered) < NUM_COMPOUND_SETS_TO_KEEP:
+            cmpd_sets_filtered.append(cmpd_set)
 
+        if len(cmpd_sets_unfiltered) < NUM_COMPOUND_SETS_TO_KEEP:
+            cmpd_sets_unfiltered.append(cmpd_set)
+
+    log_progress(f"Finished sampling. Accepted {len(cmpd_sets_filtered)} compound sets, {too_easy} too easy, {too_difficult} too difficult, {failed} failed candidates.")
 
     # Store the generated compound sets
-    hash_val = hash(tuple(cmpd_sets_to_keep)) % (10 ** 6)
-    data_dir = Path.cwd() / "compound_sets" / f"{len(cmpd_sets_to_keep)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
+    hash_val = hash(tuple(cmpd_sets_filtered)) % (10 ** 6)
+    data_dir = Path.cwd() / "compound_sets" / "filtered" / f"{len(cmpd_sets_filtered)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    for idx, cmpd_set in enumerate(cmpd_sets_to_keep):
+    for idx, cmpd_set in enumerate(cmpd_sets_filtered):
+        file_path = data_dir / f"compound_set_{idx}.json"
+        cmpd_set.to_json(file_path)
+
+    np.savez(data_dir / "compound_set_stats.npz", stats=stats, too_easy=too_easy, too_difficult=too_difficult)
+
+    hash_val = hash(tuple(cmpd_sets_unfiltered)) % (10 ** 6)
+    data_dir = Path.cwd() / "compound_sets" / "unfiltered" / f"{len(cmpd_sets_unfiltered)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    for idx, cmpd_set in enumerate(cmpd_sets_unfiltered):
         file_path = data_dir / f"compound_set_{idx}.json"
         cmpd_set.to_json(file_path)
 
