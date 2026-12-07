@@ -48,7 +48,7 @@ def run_benchmarks_for_compound_set(
             optimization_config=config.optimization_config,
             analytes=compounds,
             data_dir=data_dir,
-            random_seed=iter_idx
+            random_seed=compound_set_idx * config.iterations_per_compound_set + iter_idx
         )
         results.append(campaign)
 
