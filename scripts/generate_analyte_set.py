@@ -251,7 +251,7 @@ def generate_and_evaluate_compound_sets(
 
 if __name__ == "__main__":
 
-    NUM_COMPOUND_SETS = 2500
+    NUM_COMPOUND_SETS = 5000
 
     NUM_GRADIENTS = 10000
     SUCCESS_THRESHOLD = 2.0
