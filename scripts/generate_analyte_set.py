@@ -41,16 +41,13 @@ def sample_analyte_set(
         max_attempts: int = 10000
 ) -> AnalyteSet:
     """
-    Sample separable analytes from a synthetic Neue-Kuss prior.
+    Sample analytes from a synthetic Neue-Kuss prior with a strong-solvent elution check.
 
     Proceeds as follows:
       1. Sample log_k0 from a bounded normal distribution.
       2. Sample S_2 independently from a bounded log-normal distribution.
       3. Sample S_1 from a log-normal distribution centered at (1 + S_2) * (log_k0 + 2 * log(1 + S_2) - log_k1_mean).
-      4. Accept a compound if the following criteria are met:
-         - The compound elutes within half of max_run_time at 100% B.
-         - For each of the existing compounds, there is at least one isocratic gradient that separates the new compound
-           from the existing compound by a resolution of >1.5 within half of max_run_time.
+      4. Accept compounds that satisfy the parameter constraints and elute within half of max_run_time at 100% B.
 
     Args:
         num_compounds (int): Number of analytes to sample.
@@ -67,21 +64,18 @@ def sample_analyte_set(
         s_2_relative_std (float): Coefficient of variation of the log-normal S_2 proposal.
         s_2_bounds (tuple[float, float]): Accepted S_2 value range.
         random_seed (int): Random seed for reproducible sampling.
-        flow_rate (float): Flow rate in mL/min for the separability checks.
+        flow_rate (float): Flow rate in mL/min for the elution check.
         max_attempts (int): Maximum total candidate draws before reporting an infeasible sampling request.
 
     Returns:
-        AnalyteSet: Sampled analytes satisfying parameter and pairwise separability checks.
+        AnalyteSet: Sampled analytes satisfying the parameter and elution checks.
     """
-    all_isocratic_gradients = [
-        LCGradient(f"{i}", [0, max_run_time], [i / 100, i / 100], flow_rate, eluents=("A", "B"))
-        for i in range(101)
-    ]
-    retention_behavior = np.zeros((num_compounds, len(all_isocratic_gradients), 2))  # elution time, peak width
+    strong_solvent_gradient = LCGradient("100", [0, max_run_time], [1.0, 1.0], flow_rate, eluents=("A", "B"))
+    ref_simulator.gradient = strong_solvent_gradient
 
     cmpd_set = AnalyteSet()
     generator = torch.Generator(device="cpu").manual_seed(random_seed)
-    rejections = dict(log_k0=0, S_2=0, S_1=0, log_k1=0, elution=0, resolution=0)
+    rejections = dict(log_k0=0, S_2=0, S_1=0, log_k1=0, elution=0)
 
     def sample_positive_log_normal(mean: float, relative_std: float) -> float:
         sigma = np.sqrt(np.log1p(relative_std**2))
@@ -118,38 +112,19 @@ def sample_analyte_set(
 
         area = 20.0 + 30.0 * torch.rand(1, generator=generator, dtype=torch.float64).item()
 
-        # calculate retention behavior for all isocratic gradients
-        temp_cmpd = Analyte(log_k0=log_k0, S_1=S_1, S_2=S_2, area=area)
-        for grad_idx, grad in enumerate(all_isocratic_gradients):
-            ref_simulator.gradient = grad
-            t_red, sigma, _ = ref_simulator.calculate_peak(**temp_cmpd.to_dict())
-            retention_behavior[len(cmpd_set), grad_idx, 0] = t_red.item()
-            retention_behavior[len(cmpd_set), grad_idx, 1] = sigma.item()
-
         # Validate elution time under 100% B
-        if not np.all(np.isfinite(retention_behavior[len(cmpd_set), -1])) or retention_behavior[len(cmpd_set), -1, 0] > 0.5 * max_run_time:
+        temp_cmpd = Analyte(log_k0=log_k0, S_1=S_1, S_2=S_2, area=area)
+        t_red, sigma, _ = ref_simulator.calculate_peak(**temp_cmpd.to_dict())
+        if not np.isfinite([t_red.item(), sigma.item()]).all() or t_red.item() > 0.5 * max_run_time:
             rejections["elution"] += 1
             continue
 
-        # Validate resolution against existing compounds
-        valid_resolution = []
-        for existing_idx in range(len(cmpd_set)):
-            with np.errstate(invalid="ignore"):
-                diff = retention_behavior[len(cmpd_set), :, 0] - retention_behavior[existing_idx, :, 0]
-            denom = 2 * (retention_behavior[len(cmpd_set), :, 1] + retention_behavior[existing_idx, :, 1])
-            resolutions = np.abs(diff) / denom
-            valid = (resolutions > 1.5) & (retention_behavior[len(cmpd_set), :, 0] < 0.5 * max_run_time) & (retention_behavior[existing_idx, :, 0] < 0.5 * max_run_time)
-            valid_resolution.append(np.any(valid))
-        if not all(valid_resolution):
-            rejections["resolution"] += 1
-            continue
-
-        # If all criteria are met, add the compound
         cmpd_set.append(temp_cmpd)
         if len(cmpd_set) == num_compounds:
             return cmpd_set
 
-    raise RuntimeError(f"Only sampled {len(cmpd_set)} of {num_compounds} analytes after {max_attempts} attempts. Rejections: {rejections}")
+    raise RuntimeError(f"Only sampled {len(cmpd_set)} of {num_compounds} analytes after {max_attempts} attempts. "
+                       f"Rejections: {rejections}")
 
 
 def test_separability(
@@ -277,12 +252,10 @@ def generate_and_evaluate_compound_sets(
 if __name__ == "__main__":
 
     NUM_COMPOUND_SETS = 2500
-    NUM_COMPOUND_SETS_TO_KEEP = 50
 
     NUM_GRADIENTS = 10000
     SUCCESS_THRESHOLD = 2.0
     SEPARABILITY_THRESHOLD = 2.2
-    MAX_RANDOM_HITS = 22  # 20% estimated probability that random search succeeds within 100 experiments.
 
     parser = argparse.ArgumentParser(description="Generate analyte sets for HPLC optimization benchmarks.")
     parser.add_argument("--num_compounds", type=int, help="Numbers of compounds to sample.")
@@ -311,7 +284,8 @@ if __name__ == "__main__":
     )
 
     torch.set_num_threads(1)
-    log_progress(f"Generating {NUM_GRADIENTS} gradients for {args.num_compound_sets} candidate sets of {args.num_compounds} compounds at {args.max_run_time} min.")
+    log_progress(f"Generating {NUM_GRADIENTS} gradients for {args.num_compound_sets} candidate sets of "
+                 f"{args.num_compounds} compounds at {args.max_run_time} min.")
     start = perf_counter()
     gradients = generate_seed_experiments(config=grad_config, random_seed=42)
     log_progress(f"Generated gradients in {perf_counter() - start:.1f} s. Screening with {num_workers} worker(s).")
@@ -322,44 +296,30 @@ if __name__ == "__main__":
             for worker_idx in range(num_workers)
         )
 
-    cmpd_sets_unfiltered, cmpd_sets_filtered = [], []
-    too_easy, too_difficult, failed = 0, 0, 0
-    stats = np.empty((args.num_compound_sets, NUM_GRADIENTS), dtype=np.float32)
+    all_cmpd_sets, all_scores = [], []
+    too_difficult, failed = 0, 0
     for candidate_idx, cmpd_set, scores in sorted((result for batch in batches for result in batch), key=lambda result: result[0]):
-        stats[candidate_idx] = scores
         if cmpd_set is None:
             failed += 1
             continue
         finite_scores = scores[np.isfinite(scores)]
-        if np.count_nonzero(finite_scores >= SUCCESS_THRESHOLD) > MAX_RANDOM_HITS:
-            too_easy += 1
-        elif not np.any(finite_scores >= SEPARABILITY_THRESHOLD):
+        if not np.any(finite_scores > SUCCESS_THRESHOLD):
             too_difficult += 1
-        elif len(cmpd_sets_filtered) < NUM_COMPOUND_SETS_TO_KEEP:
-            cmpd_sets_filtered.append(cmpd_set)
+            continue
+        all_cmpd_sets.append(cmpd_set)
+        all_scores.append(scores)
 
-        if len(cmpd_sets_unfiltered) < NUM_COMPOUND_SETS_TO_KEEP:
-            cmpd_sets_unfiltered.append(cmpd_set)
+    all_scores = np.stack(all_scores, axis=0)
 
-    log_progress(f"Finished sampling. Accepted {len(cmpd_sets_filtered)} compound sets, {too_easy} too easy, {too_difficult} too difficult, {failed} failed candidates.")
+    log_progress(f"Finished sampling. Accepted: {len(all_cmpd_sets)}. Too difficult: {too_difficult}. Failed: {failed}.")
 
     # Store the generated compound sets
-    hash_val = hash(tuple(cmpd_sets_filtered)) % (10 ** 6)
-    data_dir = Path.cwd() / "compound_sets" / "filtered" / f"{len(cmpd_sets_filtered)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
+    hash_val = hash(tuple(all_cmpd_sets)) % (10 ** 6)
+    data_dir = Path.cwd() / "compound_sets" / "unfiltered" / f"{len(all_cmpd_sets)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    for idx, cmpd_set in enumerate(cmpd_sets_filtered):
-        file_path = data_dir / f"compound_set_{idx}.json"
-        cmpd_set.to_json(file_path)
+    with open(data_dir / "compound_sets.json", "w") as f:
+        json.dump([cmpd_set.to_dicts() for cmpd_set in all_cmpd_sets], f, indent=4)
 
-    np.savez(data_dir / "compound_set_stats.npz", stats=stats, too_easy=too_easy, too_difficult=too_difficult)
+    np.savez(data_dir / "scores.npz", scores=all_scores)
 
-    hash_val = hash(tuple(cmpd_sets_unfiltered)) % (10 ** 6)
-    data_dir = Path.cwd() / "compound_sets" / "unfiltered" / f"{len(cmpd_sets_unfiltered)}x{args.num_compounds}C_{args.max_run_time}min_{hash_val}"
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    for idx, cmpd_set in enumerate(cmpd_sets_unfiltered):
-        file_path = data_dir / f"compound_set_{idx}.json"
-        cmpd_set.to_json(file_path)
-
-    np.savez(data_dir / "compound_set_stats.npz", stats=stats, too_easy=too_easy, too_difficult=too_difficult)
